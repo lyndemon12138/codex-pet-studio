@@ -1,0 +1,48 @@
+# Codex Pet Studio
+
+可自定义的桌面宠物 + 网页管理面板。支持多宠物独立窗口、9 态动画编辑、以及直接导入 ChatGPT Hatch Pet / Petdex 社区宠物包。
+
+## 下载与运行
+
+在 GitHub Releases 下载 `Codex-Pet-Studio-vX.X.X-portable.zip`：
+
+1. 解压到任意位置（建议英文路径，如 `D:\Apps\`）。
+2. 双击 `Codex Pet Studio.exe` 即可，**无需安装、无需 Node.js**。
+
+## 关于 Windows SmartScreen 提示
+
+本软件是开源免费工具，发布版本**未做代码签名**（与绝大多数 GitHub 开源项目一致）。
+
+首次运行时 Windows 可能弹出「Windows 已保护你的电脑 / SmartScreen」拦截，这**不是病毒**：
+
+- 点击「详细信息」
+- 再点击「仍要运行」
+
+即可正常使用。若杀毒软件误报，请将本文件夹加入白名单。
+
+## 怎么加宠物
+
+- **Hatch Pet（ChatGPT 桌面应用）**：对话框输入 `/pet` 描述宠物，生成后把 `~/.codex/pets/<名字>/` 文件夹压成 zip，在面板「导入宠物包」里选中即可，**零手动改动**。
+- **Petdex 社区包**：从 https://petdex.dev 下载的宠物包同样可直接导入。
+- **自己拼**：在面板里逐状态上传 PNG 序列 / 横条图 / GIF / MP4 抽帧。
+- **导出分享**：面板「导出 ZIP 宠物包」可得到标准包，方便发给别人。
+
+详见 `docs/hatch-pet-tutorial.md` 与 `docs/pet-package-spec-and-v2.md`。
+
+## 构建（开发者）
+
+```bash
+npm install
+npm run build          # tsc 类型检查 + vite 打包
+npm run pack           # electron-builder 产出 nsis 安装器（需签名才无 SmartScreen）
+npm run pack:portable  # 单文件便携版
+```
+
+## 更新日志
+
+- **v1.4.1** — Hatch Pet / petdex 包一键导入兼容：支持 11 行精灵图（1536×2288）、自动品红背景抠图、优先读取 `validation.json` 权威映射、忽略扩展态。原 9 行包仍兼容。
+- **v1.4** — 多宠物独立窗口、启动默认宠物、各宠物独立拖拽、关闭单只只关那只、重启恢复布局。
+
+## 许可证
+
+MIT。

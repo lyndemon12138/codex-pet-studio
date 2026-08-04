@@ -1,0 +1,77 @@
+classDiagram
+    class OverlayLayoutItem {
+        +v: 1
+        +instanceId: string
+        +petId: string
+        +pos: Pos
+    }
+    class OverlayLayout {
+        +v: 1
+        +items: OverlayLayoutItem[]
+    }
+    class Pos {
+        +x: number
+        +y: number
+    }
+    class OverlayInstance {
+        +instanceId: string
+        +petId: string
+        +meta: PetMeta
+        +frames: Map~PetState, Frame[]~
+        +initialPos: Pos
+    }
+    class useOverlays {
+        +overlays: OverlayInstance[]
+        +excludePetIds: string[]
+        +appendOverlay(petId: string, pos?: Pos): Promise~void~
+        +removeOverlay(instanceId: string): void
+        +collapseAll(): void
+        +restoreLayout(pets: UsePetsResult): Promise~void~
+        +persistPos(instanceId: string, pos: Pos): void
+        -saveLayoutNow(): void
+    }
+    class overlayLayout {
+        <<utils module>>
+        +OVERLAY_LAYOUT_KEY: string
+        +loadLayout(): OverlayLayout
+        +saveLayout(items: OverlayLayoutItem[]): void
+        +clearLayout(): void
+    }
+    class PetOverlay {
+        +instance: OverlayInstance
+        +onClose: (instanceId: string) => void
+        +onPersistPos: (instanceId: string, pos: Pos) => void
+        -pos: Pos
+        +onMouseUp(): void
+    }
+    class ToastProvider {
+        +children: ReactNode
+        +toast: ToastApi
+    }
+    class ToastApi {
+        +success(msg: string): void
+        +error(msg: string): void
+    }
+    class App {
+        +restoreLayout(): void
+        +handleImportZip(): void
+        +confirmImport(): void
+        +renderToasts(): void
+    }
+    class DB {
+        +getPet(id): Promise~PetMeta | undefined~
+        +loadAllFrames(petId): Promise~Map~
+    }
+
+    OverlayLayout "1" *-- "0..*" OverlayLayoutItem : items
+    OverlayLayoutItem --> Pos : pos
+    overlayLayout ..> OverlayLayout : read/write(localStorage)
+    useOverlays ..> overlayLayout : saveLayoutNow/loadLayout
+    useOverlays ..> DB : getPet(校验 petId)
+    useOverlays ..> OverlayInstance : holds
+    App ..> useOverlays : restoreLayout/persistPos/append/remove/collapse
+    App ..> PetOverlay : render(onPersistPos)
+    App ..> ToastProvider : wraps + useToast
+    PetOverlay ..> App : onPersistPos(instanceId, pos)
+    ToastProvider ..> ToastApi : exposes useToast
+    App ..> ToastApi : success/error(replace alert)

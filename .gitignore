@@ -1,0 +1,23 @@
+# 依赖（由 npm install 生成，体积 ~400MB，不应入库）
+node_modules/
+
+# 构建产物
+dist/
+dist-deploy-v2/
+dist-multi/
+
+# 打包发布产物（Electron 便携版/安装包，体积数百 MB，单独分发）
+release/
+
+# 日志与临时
+*.log
+.DS_Store
+Thumbs.db
+nul
+NUL
+
+# 本机用户数据（宠物布局/位置记忆等，因人而异）
+*.local
+
+# 过时冗余文档（已被根目录 README.md 取代，且无法在沙箱删除）
+DESKTOP_PET_README.md

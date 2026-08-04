@@ -1,0 +1,57 @@
+%% Codex Pet Studio v1.4 — 程序调用流程时序图（3 个场景）
+
+%% ① 首启检测 → 弹引导 → 写 key
+sequenceDiagram
+    participant U as 用户
+    participant App as App
+    participant UP as usePets
+    participant OB as onboarding
+    participant OM as OnboardingModal
+
+    App->>UP: 挂载(useEffect)
+    UP->>UP: listPets → 若空则 generatePlaceholderPet 播种
+    UP-->>App: pets.ready=true
+    App->>App: 一次性 effect：hasOnboarded()?
+    App->>OB: hasOnboarded()
+    alt key 缺失(首次)
+        OB-->>App: false
+        App->>App: setShowOnboarding(true)
+        App->>OM: 渲染( onClose )
+        U->>OM: 看完全部 / 点「跳过」
+        OM->>OB: markOnboarded()
+        OB-->>App: onClose()
+        App->>App: setShowOnboarding(false)
+    else key 存在(存量)
+        OB-->>App: true
+        App->>App: 不弹（正常进入管理面板）
+    end
+
+%% ② 编辑区未配置态 → 取 idle 帧 → 渲染兜底缩略图
+sequenceDiagram
+    participant SE as StateEditor
+    participant FG as FrameGrid
+    participant DB as PetDB
+    participant C as objectUrlCache
+
+    SE->>SE: 切 Tab → current 变化
+    SE->>DB: loadStateFrames(petId, current)
+    DB-->>SE: frames=[] (该态未配置)
+    SE->>FG: 传 frames=[] / petId / state
+    FG->>FG: useEffect[frames.length===0]
+    FG->>DB: loadIdleFrames(petId) → getFrames(petId,'idle')
+    DB-->>FG: idleFrames (真实 blob)
+    FG->>C: getFrameUrl(petId,'idle',i,blob) 逐帧
+    C-->>FG: 复用/新建 object URL
+    FG->>FG: 渲染 idle 兜底缩略图网格 +「idle 兜底」角标
+
+%% ③ 占位宠物角标渲染（已配置态）
+sequenceDiagram
+    participant SE as StateEditor
+    participant FG as FrameGrid
+    participant C as objectUrlCache
+
+    SE->>FG: 传 frames(>0) / isPlaceholder=true / petId / state
+    FG->>C: getFrameUrl(petId, state, i, blob) 逐帧
+    C-->>FG: object URL
+    FG->>FG: 每帧渲染 + 角落标「示意」+ 琥珀色边框
+    Note over FG: isPlaceholder=false 的宠物不显示角标/边框（默认真实帧）

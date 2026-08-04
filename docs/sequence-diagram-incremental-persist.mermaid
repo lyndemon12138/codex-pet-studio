@@ -1,0 +1,64 @@
+sequenceDiagram
+    autonumber
+    actor User
+    participant App
+    participant Hook as useOverlays
+    participant Layout as overlayLayout(util)
+    participant LS as localStorage
+    participant DB as storage/db
+    participant Overlay as PetOverlay(inst)
+    participant Toast as Toast/useToast
+
+    Note over App: 启动 / 首屏（pets.ready 后）
+    App->>Hook: restoreLayout(pets)
+    Hook->>Layout: loadLayout()
+    Layout->>LS: getItem(OVERLAY_LAYOUT_KEY)
+    LS-->>Layout: JSON 或 null
+    Layout-->>Hook: OverlayLayout(items) 或 {v:1,items:[]}
+    alt 空布局
+        Hook-->>App: no-op（桌面为空，同 v1.3）
+    else 非空
+        loop 每条 item
+            Hook->>DB: getPet(item.petId) 校验
+            DB-->>Hook: PetMeta | undefined
+            alt petId 仍存在
+                Hook->>Hook: appendOverlay(item.petId, item.pos)
+                Hook->>DB: loadAllFrames(petId)
+                DB-->>Hook: frames
+                Hook->>App: setOverlays(...) 逐条重建
+                Hook->>Layout: saveLayoutNow()  （append 后即时落盘，保持幂等）
+            else petId 已删
+                Hook-->>Hook: 跳过该条，不报错
+            end
+        end
+    end
+
+    Note over User,Overlay: 拖拽浮层（仅本地 pos，直到 mouseup 才落盘）
+    User->>Overlay: mousedown + mousemove
+    Overlay->>Overlay: setPos(local)  ← 不写库
+    User->>Overlay: mouseup
+    Overlay->>App: onPersistPos(instanceId, latestPos)
+    App->>Hook: persistPos(instanceId, latestPos)
+    Hook->>Hook: 更新 instanceId→pos 快照
+    Hook->>Layout: saveLayoutNow()
+    Layout->>LS: setItem(OVERLAY_LAYOUT_KEY, JSON)
+    Note over LS: 本次拖拽仅写一次
+
+    Note over User,App: 集合变更（收起全部）
+    User->>App: 点击「⏬ 收起全部桌宠」
+    App->>Hook: collapseAll()
+    Hook->>App: setOverlays([])
+    Hook->>Layout: saveLayoutNow()  → items=[]
+    Layout->>LS: setItem(..., {v:1, items:[]})
+    Note over LS: 持久布局置空，重开为空
+
+    Note over User,Toast: 导入流程（替换 window.alert）
+    User->>App: handleImportZip(file) 解析失败
+    App->>Toast: toast.error('宠物包导入失败...')
+    Toast-->>User: 右上角红 toast，3s 自动消失
+    User->>App: confirmImport() 成功
+    App->>Toast: toast.success('已成功导入宠物「X」...')
+    Toast-->>User: 右上角绿 toast
+    App->>App: confirmImport() 写入失败
+    App->>Toast: toast.error('写入数据库失败，请重试')
+    Toast-->>User: 右上角红 toast

@@ -1,0 +1,100 @@
+%% Codex Pet Studio v1.4 — 数据结构与接口 classDiagram
+
+classDiagram
+    %% ===== 数据模型 =====
+    class PetMeta {
+        +string id
+        +string name
+        +string|undefined description
+        +string schemaVersion
+        +number defaultFps
+        +string createdAt
+        +string updatedAt
+        +boolean|undefined isPlaceholder
+    }
+    class Frame {
+        +number width
+        +number height
+        +Blob blob
+    }
+    class PetDB {
+        +putPet(meta) void
+        +getPet(id) PetMeta|undefined
+        +listPets() PetMeta[]
+        +getFrames(petId, state) Frame[]
+        +saveFrames(petId, state, frames) void
+        +loadFrames(petId) Map~PetState,Frame[]~
+    }
+
+    %% ===== 引导（A 增量）=====
+    class onboarding {
+        <<utility>>
+        +ONBOARD_KEY: string
+        +hasOnboarded() boolean
+        +markOnboarded() void
+    }
+    class OnboardingModal {
+        +onClose: () => void
+        -step: number
+        +render() JSX
+    }
+    class App {
+        -showOnboarding: boolean
+        +render() JSX
+    }
+
+    %% ===== 缩略图（B 增量）=====
+    class objectUrlCache {
+        <<utility>>
+        +getFrameUrl(petId, state, index, blob) string
+        +invalidateState(petId, state) void
+        +invalidatePet(petId) void
+        +revokeAll() void
+    }
+    class StateEditor {
+        +petId: string
+        +meta: PetMeta
+        +current: PetState
+        +frames: Frame[]
+        +loadStateFrames(petId, state) Promise~Frame[]~
+        +handleDelete(i) void
+        +handleReplace(i, file) void
+    }
+    class FrameGrid {
+        +petId: string
+        +state: PetState
+        +frames: Frame[]
+        +isPlaceholder: boolean
+        +loadIdleFrames(petId) Promise~Frame[]~
+        +onDelete(index) void
+        +onReplace(index, file) void
+    }
+    class PreviewPanel {
+        +petId: string
+        +state: PetState
+        +frames: Frame[]
+        +fps: number
+    }
+    class placeholder {
+        +generatePlaceholderPet() Promise~PetMeta~
+    }
+    class usePets {
+        +ready: boolean
+        +pets: PetMeta[]
+        +seedPlaceholderIfEmpty() void
+        +migrateIsPlaceholder() void
+    }
+
+    %% ===== 关系 =====
+    PetMeta "1" *-- "0..*" Frame : 经 PetDB.frames 以 [petId,state] 存
+    placeholder ..> PetMeta : 构造时设 isPlaceholder=true 并 putPet
+    usePets ..> placeholder : 首次运行播种
+    usePets ..> PetMeta : 迁移补标 isPlaceholder
+    App ..> OnboardingModal : 条件渲染(z-50)
+    App ..> onboarding : hasOnboarded / markOnboarded
+    OnboardingModal ..> onboarding : 关闭时写 key
+    StateEditor ..> FrameGrid : 渲染并透传 petId/state/isPlaceholder/loadIdleFrames
+    StateEditor ..> PreviewPanel : 渲染并透传 petId/state
+    FrameGrid ..> objectUrlCache : getFrameUrl 复用 URL
+    FrameGrid ..> PetDB : loadIdleFrames→getFrames(petId,'idle')
+    PreviewPanel ..> objectUrlCache : getFrameUrl 复用 URL

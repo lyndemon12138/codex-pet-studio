@@ -1,0 +1,87 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  font-family: system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue',
+    Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  background: #15151f;
+  color: #e8e8f0;
+}
+
+/* 桌宠浮层：容器默认点击穿透，仅画布/菜单恢复交互 */
+.pet-overlay-root {
+  position: fixed;
+  z-index: 999999;
+  pointer-events: none;
+}
+
+.pet-overlay-root .pet-canvas,
+.pet-overlay-root .pet-context-menu {
+  pointer-events: auto;
+}
+
+.pet-canvas {
+  image-rendering: pixelated;
+  cursor: grab;
+  display: block;
+}
+
+.pet-canvas:active {
+  cursor: grabbing;
+}
+
+/* 右键菜单样式 */
+.pet-context-menu {
+  position: fixed;
+  z-index: 1000000;
+  background: rgba(30, 30, 46, 0.96);
+  border: 1px solid #3a3a52;
+  border-radius: 8px;
+  padding: 6px;
+  min-width: 140px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
+  font-size: 13px;
+}
+
+.pet-context-menu button {
+  display: block;
+  width: 100%;
+  text-align: left;
+  padding: 6px 10px;
+  border: none;
+  background: transparent;
+  color: #e8e8f0;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.pet-context-menu button:hover {
+  background: #7c6cff;
+  color: #fff;
+}
+
+.pet-context-menu .menu-divider {
+  height: 1px;
+  background: #3a3a52;
+  margin: 4px 0;
+}
+
+/* 宠物窗模式（?mode=pet）：body/#root 透明，露出桌面；隐藏滚动条 */
+body.pet-mode,
+body.pet-mode #root {
+  background: transparent !important;
+  overflow: hidden;
+}
+
+.pet-mode-root {
+  width: 100%;
+  height: 100%;
+}
