@@ -2,6 +2,16 @@
 
 可自定义的桌面宠物 + 网页管理面板。支持多宠物独立窗口、9 态动画编辑、以及直接导入 ChatGPT Hatch Pet / Petdex 社区宠物包。
 
+## 功能特性
+
+- **多宠物独立窗口**：每只宠物一个独立窗口，可单独拖拽、缩放、关闭，互不干扰；关闭单只只关那只。
+- **9 态动画系统**：idle / running / waving / jumping / failed / waiting / review 等状态独立编辑，可做细腻动作。
+- **一键导入宠物包**：原生支持 ChatGPT Hatch Pet（`/pet` 生成）与 Petdex 社区包，零手动改动直接上桌。
+- **多种素材来源**：PNG 序列、横条精灵图、GIF、MP4 抽帧都能用，自己拼也行。
+- **导出分享**：面板一键导出标准 ZIP 宠物包，发给朋友即导即用。
+- **内置宠物市场**：面板内直达 https://petdex.dev 逛社区宠物。
+- **本地优先**：宠物与窗口布局本地保存，重启自动恢复。
+
 ## 下载与运行
 
 在 GitHub Releases 下载 `Codex-Pet-Studio-vX.X.X-portable.zip`：
@@ -74,6 +84,21 @@ npm run pack:portable  # 产出单文件便携版（解压即用）
 
 - **v1.4.1** — Hatch Pet / petdex 包一键导入兼容：支持 11 行精灵图（1536×2288）、自动品红背景抠图、优先读取 `validation.json` 权威映射、忽略扩展态。原 9 行包仍兼容。
 - **v1.4** — 多宠物独立窗口、启动默认宠物、各宠物独立拖拽、关闭单只只关那只、重启恢复布局。
+
+## 贡献指南
+
+欢迎提交 Issue 和 Pull Request。
+
+1. Fork 本仓库并克隆到本地。
+2. 创建特性分支：`git checkout -b feature/你的功能`。
+3. 安装依赖并启动开发：
+   - `npm install`
+   - `npm run dev` 仅前端面板热更新
+   - `npm run electron:start` 直接跑桌面端调试
+4. 提交前请跑 `npm run build` 与 `npm run test` 确保通过。
+5. 向 `main` 分支发起 Pull Request，并在描述里说明改动目的。
+
+> 说明：未做代码签名的打包产物在首次运行会触发 Windows SmartScreen（点「仍要运行」即可），属正常现象，不影响功能。
 
 ## 许可证
 
