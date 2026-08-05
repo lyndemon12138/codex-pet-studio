@@ -29,14 +29,46 @@
 
 详见 `docs/hatch-pet-tutorial.md` 与 `docs/pet-package-spec-and-v2.md`。
 
-## 构建（开发者）
+## 从源码构建（开发者）
+
+### 前置环境
+
+- **Node.js 18+**（推荐 20 LTS；Electron 31 已内置 Chromium，无需单独装浏览器）
+- **Git**
+
+### 步骤
 
 ```bash
+# 1. 克隆仓库
+git clone https://github.com/lyndemon12138/codex-pet-studio.git
+cd codex-pet-studio
+
+# 2. 安装依赖
 npm install
-npm run build          # tsc 类型检查 + vite 打包
-npm run pack           # electron-builder 产出 nsis 安装器（需签名才无 SmartScreen）
-npm run pack:portable  # 单文件便携版
+
+# 3. 类型检查 + 打包前端到 dist/
+npm run build
+
+# 4. 直接启动桌面应用（开发调试用，无需打包）
+npm run electron:start
+
+# 5. 打包成可分发包
+npm run pack           # 产出 nsis 安装器（release/ 下；未签名会有 SmartScreen）
+npm run pack:portable  # 产出单文件便携版（解压即用）
 ```
+
+### 常用脚本
+
+| 命令 | 作用 |
+| --- | --- |
+| `npm run dev` | 启动 Vite 开发服务器（仅前端面板热更新） |
+| `npm run build` | `tsc` 类型检查 + `vite build` 打包 |
+| `npm run test` | 运行 vitest 单元测试 |
+| `npm run electron:start` | 用本机 Electron 直接跑桌面端 |
+| `npm run pack` | electron-builder 产出 nsis 安装器 |
+| `npm run pack:portable` | electron-builder 产出便携版 |
+
+> 注：未做代码签名的安装包在首次运行时会触发 Windows SmartScreen，按「详细信息 → 仍要运行」即可，详见上方说明。
 
 ## 更新日志
 
