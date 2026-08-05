@@ -12,6 +12,8 @@
 - **内置宠物市场**：面板内直达 https://petdex.dev 逛社区宠物。
 - **本地优先**：宠物与窗口布局本地保存，重启自动恢复。
 
+![管理面板预览](docs/screenshots/main-panel.png)
+
 ## 下载与运行
 
 在 GitHub Releases 下载 `Codex-Pet-Studio-vX.X.X-portable.zip`：
