@@ -8,9 +8,15 @@
 //     浮层集合同步（sync-overlays）/ 单窗关闭 / 全部关闭 / 位置记忆
 
 const { app, BrowserWindow, Tray, Menu, ipcMain, screen, nativeImage, shell } = require('electron');
+const { spawn } = require('child_process');
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
+
+// DPI：锁定 device scale=1，使窗口物理像素=逻辑像素，与键盘轮询脚本 GetWindowRect 返回的物理像素
+// 坐标统一（移除该锁会导致坐标错位、打字时宠物完全不跑）。代价：跨屏时副屏视觉略大，属可接受范围。
+app.commandLine.appendSwitch('high-dpi-support', '1');
+app.commandLine.appendSwitch('force-device-scale-factor', '1');
 
 const isDev = !app.isPackaged;
 
@@ -28,6 +34,14 @@ let baseUrlGlobal = '';
 let dragTimer = null;
 // 当前正在拖拽的宠物窗 instanceId（用于暂停该窗的 hover 点击穿透轮询）
 let dragInstanceId = null;
+// 每只宠物中心相对其窗口左上角的偏移（渲染进程上报）：instanceId -> {x, y}
+const petOffsets = new Map();
+// 拖拽起始信息（用于区分"拖拽"与"点击"）：instanceId -> {t, x, y}
+const dragStartMap = new Map();
+/** 连点序列：instanceId -> { count, timer }。判定窗口内累加点击数；
+ *  1 下→延迟发 pet-click（跳跃）；2 下→再等窗口后发 pet-dblclick（失败受惊）；
+ *  3 下→直接发 pet-review（审阅）。 */
+const pendingClickMap = new Map();
 
 const MIME = {
   '.html': 'text/html',
@@ -46,6 +60,223 @@ const MIME = {
   '.ttf': 'font/ttf',
   '.map': 'application/json',
 };
+
+// ---- 键盘监听 + 打字检测 + running 移动（精确版：跑去看你正在用的窗口）----
+// 用 PowerShell 全局键盘轮询（GetAsyncKeyState）+ 前台窗口矩形（GetForegroundWindow/GetWindowRect），
+// 无需安装任何原生模块，避开 Electron 的 ABI/编译坑。子进程 stdout 输出两类行：
+//   "K"           —— 检测到一次按键跳变（keydown）
+//   "W x y w h"   —— 当前前台窗口矩形（屏幕坐标）
+// PowerShell 路径：优先用系统目录绝对路径，避免 PATH 解析不到
+const PS_NAME = process.env.SystemRoot
+  ? path.join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+  : 'powershell.exe';
+const INPUT_POLLER_PS1 = path.join(__dirname, 'scripts', 'keyboard-poller.ps1');
+
+let typPoller = null; // PowerShell 子进程
+let lastKeyAt = 0; // 最近一次按键时间戳
+let keyBurstCount = 0; // 本次打字突发里的按键次数（>=2 才认定在写字，避免点一下就跑）
+let rawFgWin = null; // 轮询到的原始前台窗口矩形（每次 W 行刷新）
+let targetWindow = null; // 经防抖确认的目标窗口（宠物真正前往的窗口）
+let lastRawFgAt = 0; // rawFgWin 最近一次"明显变化"的时间（用于稳定判定）
+let typing = false; // 是否正在打字（对外广播状态）
+let wantCompanion = false; // 是否已"确认要陪你"：打字持续足够久才置位
+let typingSince = 0; // 本次打字起始时间（辅助判定）
+let moving = false; // 是否正在移动途中
+let moveTimer = null; // 移动定时器（仅移动中才存在，到位即清除）
+let pollerRestarts = 0; // 子进程异常重启计数（防死循环）
+let typingEvalStarted = false; // 打字评估定时器只起一次
+const POLLER_MAX_RESTARTS = 5;
+
+// 调参区（可按手感调整）
+const COMMIT_MS = 500; // 预留（配合 keyBurstCount 使用）
+const STABLE_MS = 500; // 前台窗口需稳定这么久才重新定位（避免 Alt+Tab 到处乱跑）
+const MIN_MOVE_DIST = 80; // 目标窗口底边离宠物小于此值就不挪（避免相邻窗口微抖）
+const TYPIST_IDLE_MS = 600; // 停手判定：超过这么久没按键就视为停止输入（越小越灵敏）
+const MIN_WIN_H = 60; // 忽略过矮的前台窗口（中文输入法候选窗通常是矮窗，会抢占陪伴目标导致一直跑）
+const MOVE_INTERVAL = 40; // 移动刷新间隔(ms)
+const MAX_STEP = 80; // 每帧最大移动像素（越小越慢）
+const MULTI_CLICK_MS = 250; // 连点判定窗口（ms）：窗口内连续点击累加计数（单/双/三连）
+
+function broadcastTyping(t) {
+  for (const w of petWindows.values()) {
+    if (!w.isDestroyed()) w.webContents.send('pet-typing', { typing: t });
+  }
+}
+function broadcastMoving(m) {
+  for (const w of petWindows.values()) {
+    if (!w.isDestroyed()) w.webContents.send('pet-moving', { moving: m });
+  }
+}
+
+// 把每只宠物窗慢速移动到"已确认的目标窗口"底边下方外侧的桌面（多只时错开一点）
+function moveStep() {
+  if (dragInstanceId) return; // 拖拽时让位，不抢窗口
+  const wins = [...petWindows.values()].filter((w) => !w.isDestroyed());
+  if (wins.length === 0) return;
+  const ref = targetWindow
+    ? targetWindow
+    : (() => {
+        const cp = screen.getCursorScreenPoint();
+        return { x: cp.x - 150, y: cp.y - 150, w: 300, h: 300 };
+      })();
+  // 参考点所在屏幕的工作区（可见范围，已避开任务栏）。
+  // 19:29 版本原样：用窗口中心点取最近屏。
+  const WA = screen.getDisplayNearestPoint({
+    x: ref.x + ref.w / 2,
+    y: ref.y + ref.h / 2,
+  }).workArea;
+  let anyMoving = false;
+  let idx = 0;
+  for (const w of wins) {
+    const b = w.getBounds();
+    const gap = idx++ * 24;
+    // 目标：前台窗口底边下方一点的桌面（窗口外侧，而非窗口内部）
+    let tx = ref.x + 16 + gap;
+    let ty = ref.y + ref.h + 6;
+    // 约束在该屏幕可见工作区内（不越界、不被任务栏遮挡）
+    tx = Math.max(WA.x, Math.min(tx, WA.x + WA.width - b.width));
+    ty = Math.max(WA.y, Math.min(ty, WA.y + WA.height - b.height));
+    const [x, y] = w.getPosition();
+    // 慢速移动：每帧最多 MAX_STEP 像素，近距离用比例平滑收尾
+    const nx = Math.round(x + Math.max(-MAX_STEP, Math.min(MAX_STEP, (tx - x) * 0.12)));
+    const ny = Math.round(y + Math.max(-MAX_STEP, Math.min(MAX_STEP, (ty - y) * 0.12)));
+    if (Math.abs(tx - x) > 3 || Math.abs(ty - y) > 3) anyMoving = true;
+    w.setPosition(nx, ny);
+  }
+  if (!anyMoving) {
+    // 已到位：彻底停掉移动定时器（零唤醒），只保持陪伴待机
+    if (moving) {
+      moving = false;
+      broadcastMoving(false);
+    }
+    stopMoveLoop();
+  } else if (!moving) {
+    moving = true;
+    broadcastMoving(true);
+  }
+}
+
+// 仅在"正在打字且未被拖拽"时启动移动；到位后会自行清除
+function ensureMoveLoop() {
+  if (!typing || dragInstanceId) return;
+  if (moveTimer) return;
+  moveTimer = setInterval(moveStep, MOVE_INTERVAL);
+}
+function stopMoveLoop() {
+  if (moveTimer) {
+    clearInterval(moveTimer);
+    moveTimer = null;
+  }
+}
+
+function startInputPoller() {
+  if (typPoller) return;
+  if (pollerRestarts > POLLER_MAX_RESTARTS) {
+    console.error('[codex-pet] 键盘监听子进程多次异常退出，已停止重试');
+    return;
+  }
+  try {
+    typPoller = spawn(PS_NAME, [
+      '-NoProfile',
+      '-ExecutionPolicy',
+      'Bypass',
+      '-File',
+      INPUT_POLLER_PS1,
+    ]);
+  } catch (e) {
+    console.error('[codex-pet] 启动键盘监听失败:', e);
+    return;
+  }
+  typPoller.stdout.on('data', (d) => {
+    const text = d.toString('utf8');
+    for (const raw of text.split('\n')) {
+      const line = raw.trim();
+      if (line === 'K') {
+        lastKeyAt = Date.now();
+        keyBurstCount++;
+      } else if (line.startsWith('W ')) {
+        const p = line.split(/\s+/);
+        if (p.length >= 5) {
+          const rect = { x: +p[1], y: +p[2], w: +p[3], h: +p[4] };
+          // 忽略过矮/过窄的窗口（中文输入法候选窗、悬浮提示等多为矮窗），
+          // 否则它们会抢占"前台窗口"导致宠物目标反复跳变、一直 running
+          if (rect.h < MIN_WIN_H || rect.w < 80) continue;
+          // 仅当矩形明显变化才刷新"变化时间"，避免同一窗口重复刷新触发抖动
+          const changed =
+            !rawFgWin ||
+            Math.abs(rect.x - rawFgWin.x) > 4 ||
+            Math.abs(rect.y - rawFgWin.y) > 4 ||
+            Math.abs(rect.w - rawFgWin.w) > 4 ||
+            Math.abs(rect.h - rawFgWin.h) > 4;
+          rawFgWin = rect;
+          if (changed) lastRawFgAt = Date.now();
+        }
+      }
+    }
+  });
+  typPoller.stderr.on('data', (d) => {
+    console.error('[codex-pet][poller]', d.toString('utf8').trim());
+  });
+  typPoller.on('exit', (code) => {
+    console.error('[codex-pet] 键盘监听子进程退出 code=' + code);
+    typPoller = null;
+    // 异常退出则尝试重启（达到上限前）
+    if (code !== 0 && !appQuitting) {
+      pollerRestarts++;
+      setTimeout(startInputPoller, 1000);
+    }
+  });
+  // 打字状态评估只起一次（200ms 一次，极轻量）
+  if (!typingEvalStarted) {
+    typingEvalStarted = true;
+    setInterval(() => {
+      const now = Date.now();
+      const recentlyActive = now - lastKeyAt < TYPIST_IDLE_MS;
+      // 1) 打字状态广播（仅在变化时）
+      if (recentlyActive !== typing) {
+        typing = recentlyActive;
+        broadcastTyping(typing);
+      }
+      if (recentlyActive) {
+        // 2) 提交门槛：本次突发里有 >=2 次按键才算"真的在写字"，
+        //    避免单击/误触一下就让宠物跑一小段
+        if (!wantCompanion && keyBurstCount >= 2 && rawFgWin) {
+          wantCompanion = true;
+          targetWindow = rawFgWin; // 立即以当前窗口为目标
+          lastRawFgAt = now;
+          ensureMoveLoop();
+        }
+      } else {
+        typingSince = 0;
+        keyBurstCount = 0;
+        // 停手即停在原地陪你（不跑回家）
+        if (wantCompanion) {
+          wantCompanion = false;
+          if (moving) {
+            moving = false;
+            broadcastMoving(false);
+          }
+          stopMoveLoop();
+        }
+      }
+      // 3) 目标窗口防抖：前台窗口需稳定 STABLE_MS 才更新，
+      //    避免 Alt+Tab 切换途中宠物到处乱跑
+      if (wantCompanion && rawFgWin && now - lastRawFgAt >= STABLE_MS) {
+        const moved =
+          !targetWindow ||
+          Math.abs(rawFgWin.x - targetWindow.x) > MIN_MOVE_DIST ||
+          Math.abs(rawFgWin.y - targetWindow.y) > MIN_MOVE_DIST ||
+          Math.abs(rawFgWin.w - targetWindow.w) > MIN_MOVE_DIST ||
+          Math.abs(rawFgWin.h - targetWindow.h) > MIN_MOVE_DIST;
+        if (moved) {
+          targetWindow = rawFgWin;
+          ensureMoveLoop(); // 重新走向新窗口
+          console.log('[codex-pet] 重新定位陪伴窗口 ->', JSON.stringify(rawFgWin));
+        }
+      }
+    }, 200);
+  }
+}
 
 // ---- 宠物窗位置记忆（按 instanceId 持久化到 userData/pet-windows.json）----
 function getPetWindowsFile() {
@@ -173,6 +404,7 @@ function createPetWindowFor(instanceId, petId) {
   // 拖拽当前窗时暂停该窗轮询，避免误判。
   let hoverTimer = null;
   let hoverIgnore = false;
+  let lastCursor = null;
   const updateHoverIgnore = () => {
     if (w.isDestroyed() || dragInstanceId === instanceId) return;
     const bounds = w.getBounds();
@@ -187,13 +419,32 @@ function createPetWindowFor(instanceId, petId) {
       hoverIgnore = nextIgnore;
       w.setIgnoreMouseEvents(hoverIgnore, { forward: true });
     }
+    // 计算光标相对宠物中心的信息，下发给渲染进程用于"看鼠标"互动
+    const off = petOffsets.get(instanceId);
+    if (off) {
+      const cx = bounds.x + off.x;
+      const cy = bounds.y + off.y;
+      const dx = cp.x - cx;
+      const dy = cp.y - cy;
+      const dist = Math.hypot(dx, dy);
+      const step = lastCursor
+        ? Math.hypot(cp.x - lastCursor.x, cp.y - lastCursor.y)
+        : 0;
+      const moving = step > 2;
+      // speed：本 80ms 采样窗口内的光标位移（像素），用于判定"快速划过/戳"
+      const speed = step;
+      lastCursor = cp;
+      w.webContents.send('pet-cursor', { dx, dy, dist, moving, speed });
+    }
   };
   w.webContents.on('did-finish-load', () => {
     w.setIgnoreMouseEvents(false);
-    hoverTimer = setInterval(updateHoverIgnore, 80);
+    hoverTimer = setInterval(updateHoverIgnore, 16);
   });
   w.on('closed', () => {
     if (hoverTimer) { clearInterval(hoverTimer); hoverTimer = null; }
+    const pt = pendingClickMap.get(instanceId);
+    if (pt) { clearTimeout(pt.timer); pendingClickMap.delete(instanceId); }
     petWindows.delete(instanceId);
   });
   // 关闭按钮只隐藏，不真正退出（托盘仍在）
@@ -272,19 +523,38 @@ function registerIpc() {
     if (win) win.setIgnoreMouseEvents(!!on, { forward: true });
   });
 
+  // 渲染进程上报：宠物中心相对其窗口左上角的偏移（用于计算光标相对位置）
+  ipcMain.handle('set-pet-offset', (e, instanceId, x, y) => {
+    if (instanceId) petOffsets.set(instanceId, { x, y });
+  });
+
   // 拖动「当前」宠物窗口（offset = 光标相对窗口左上角偏移）
   ipcMain.handle('drag-start', (e, offset) => {
     const win = BrowserWindow.fromWebContents(e.sender);
     if (!win || !win.instanceId || !petWindows.has(win.instanceId)) return;
     stopDrag();
     dragInstanceId = win.instanceId; // 暂停该窗 hover 轮询
+    const cp0 = screen.getCursorScreenPoint();
+    dragStartMap.set(win.instanceId, { t: Date.now(), x: cp0.x, y: cp0.y });
     win.setIgnoreMouseEvents(false);
+    const initX = Math.round(cp0.x - (offset?.x || 0));
+    let lastX = initX;
+    let lastDir = null;
     dragTimer = setInterval(() => {
-      const cp = screen.getCursorScreenPoint();
-      win.setPosition(
-        Math.round(cp.x - (offset?.x || 0)),
-        Math.round(cp.y - (offset?.y || 0)),
-      );
+      const cpNow = screen.getCursorScreenPoint();
+      const newX = Math.round(cpNow.x - (offset?.x || 0));
+      const newY = Math.round(cpNow.y - (offset?.y || 0));
+      win.setPosition(newX, newY);
+      // 计算真实拖动方向（带阈值，过滤取整抖动，避免左右狂跳）
+      const delta = newX - lastX;
+      if (Math.abs(delta) >= 2) {
+        const dir = delta > 0 ? 'right' : 'left';
+        if (dir !== lastDir) {
+          win.webContents.send('pet-drag-dir', { dir });
+          lastDir = dir;
+        }
+      }
+      lastX = newX;
     }, 16);
   });
 
@@ -296,6 +566,39 @@ function registerIpc() {
       win.setIgnoreMouseEvents(false, { forward: true });
       const [x, y] = win.getPosition();
       savePetWindowPos(win.instanceId, { x, y });
+      // 区分"点击"：按下到松开时间短且几乎没移动 = 点击（触发跳跃反馈）
+      const start = dragStartMap.get(win.instanceId);
+      dragStartMap.delete(win.instanceId);
+      if (start) {
+        const cp = screen.getCursorScreenPoint();
+        const dt = Date.now() - start.t;
+        const moved = Math.hypot(cp.x - start.x, cp.y - start.y);
+        if (dt < 250 && moved < 6) {
+          // 连点检测：判定窗口（MULTI_CLICK_MS）内每多一次点击计数+1，达到 3 下直接触发 review（审阅）。
+          // 1 下：延迟 MULTI_CLICK_MS 发 pet-click（跳跃），给连点留判定窗口（单击会有轻微延迟感）。
+          // 2 下：取消单击定时器，再等一个窗口；若没第 3 下则发 pet-dblclick（失败受惊）。
+          const existing = pendingClickMap.get(win.instanceId);
+          if (existing) {
+            clearTimeout(existing.timer);
+            existing.count += 1;
+            if (existing.count >= 3) {
+              pendingClickMap.delete(win.instanceId);
+              win.webContents.send('pet-review');
+            } else {
+              existing.timer = setTimeout(() => {
+                pendingClickMap.delete(win.instanceId);
+                win.webContents.send('pet-dblclick');
+              }, MULTI_CLICK_MS);
+            }
+          } else {
+            const t = setTimeout(() => {
+              pendingClickMap.delete(win.instanceId);
+              win.webContents.send('pet-click');
+            }, MULTI_CLICK_MS);
+            pendingClickMap.set(win.instanceId, { count: 1, timer: t });
+          }
+        }
+      }
     }
   });
 
@@ -376,9 +679,21 @@ app.whenReady().then(async () => {
   baseUrlGlobal = `http://127.0.0.1:${serverPort}`;
   registerIpc();
   createTray();
+  // 启动键盘监听：打字时宠物跑去看你正在用的窗口（running 状态）
+  startInputPoller();
   // 自动打开管理面板：面板 ready 后 auto-attach 当前宠物，触发 sync-overlays
   // 由主进程为每只宠物开独立窗口（含首次启动的默认宠物）。
   openStudio();
+});
+
+// 退出前清理键盘监听子进程
+let appQuitting = false;
+app.on('before-quit', () => {
+  appQuitting = true;
+  if (typPoller) {
+    try { typPoller.kill(); } catch (_) { /* ignore */ }
+    typPoller = null;
+  }
 });
 
 // 保留托盘，不随窗口关闭退出

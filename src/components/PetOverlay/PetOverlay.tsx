@@ -20,9 +20,11 @@ import { buildPetConfig } from '../../assets/AssetPipeline';
 import { usePetEngine } from '../../hooks/usePetEngine';
 import { ManualStateSource } from '../../engine/ManualStateSource';
 import { AutoDemoStateSource } from '../../engine/AutoDemoStateSource';
+import { MouseAwareStateSource, FAILED_MS } from '../../engine/MouseAwareStateSource';
 import { WebBridge, ElectronBridge } from '../../platform/bridge';
 import type { DesktopBridge } from '../../types';
 import { ContextMenu } from './ContextMenu';
+import { db } from '../../storage/db';
 
 interface PetOverlayProps {
   /** 浮层实例（含 meta / frames / initialPos / instanceId）。 */
@@ -48,12 +50,13 @@ export function PetOverlay({ instance, onClose, onPersistPos }: PetOverlayProps)
   const rootRef = useRef<HTMLDivElement>(null);
   const manualRef = useRef(new ManualStateSource());
   const autoRef = useRef(new AutoDemoStateSource());
+  const mouseRef = useRef(new MouseAwareStateSource());
   const { start, stop } = usePetEngine();
 
   // 初始坐标来自实例（App 创建时一次性错开计算），后续拖拽仅存于本地。
   const [pos, setPos] = useState<Pos>(() => ({ ...initialPos }));
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
-  const [mode, setMode] = useState<'manual' | 'autodemo'>('manual');
+  const [mode, setMode] = useState<'manual' | 'autodemo' | 'mouse'>('mouse');
   const [current, setCurrent] = useState<PetState>('idle');
 
   const dragging = useRef(false);
@@ -89,16 +92,28 @@ export function PetOverlay({ instance, onClose, onPersistPos }: PetOverlayProps)
     let cancelled = false;
     (async () => {
       try {
-        const sheetBlob = await compose(frames);
+        // look 转头帧与 9 态帧分开存储，此处单独取出并拼入合成精灵图（总行数 +2）。
+        const lookFrames = await db.getLookFrames(meta.id);
         if (cancelled) return;
-        const config = buildPetConfig(meta, frames);
+        const sheetBlob = await compose(frames, lookFrames);
+        if (cancelled) return;
+        const config = buildPetConfig(meta, frames, lookFrames);
         const canvas = canvasRef.current;
         if (!canvas || cancelled) return;
-        const source = mode === 'autodemo' ? autoRef.current : manualRef.current;
+        const source =
+          mode === 'autodemo'
+            ? autoRef.current
+            : mode === 'mouse'
+              ? mouseRef.current
+              : manualRef.current;
         source.onChange((s) => setCurrent(s));
         if (mode === 'autodemo') autoRef.current.start();
+        if (mode === 'mouse') {
+          mouseRef.current.setSheetRows(config.spriteSheet.rows);
+          mouseRef.current.start();
+        }
         await start(canvas, config, sheetBlob, source);
-        console.log('[PetOverlay] engine started', { petId: meta.id });
+        console.log('[PetOverlay] engine started', { petId: meta.id, mode });
       } catch (e) {
         console.error('[PetOverlay] engine start failed', { petId: meta.id, error: e });
       }
@@ -107,6 +122,7 @@ export function PetOverlay({ instance, onClose, onPersistPos }: PetOverlayProps)
       cancelled = true;
       stop();
       autoRef.current.stop();
+      mouseRef.current.stop();
     };
   }, [instance.frames, instance.meta, mode, start, stop]);
 
@@ -114,6 +130,10 @@ export function PetOverlay({ instance, onClose, onPersistPos }: PetOverlayProps)
   useEffect(() => {
     const onMove = (e: MouseEvent) => {
       if (!dragging.current) return;
+      if (useElectron) {
+        // Electron 下整窗由主进程拖动，奔跑方向由主进程下发的 pet-drag-dir 决定，这里无需处理
+        return;
+      }
       const next: Pos = {
         x: e.clientX - dragOffset.current.x,
         y: e.clientY - dragOffset.current.y,
@@ -126,6 +146,9 @@ export function PetOverlay({ instance, onClose, onPersistPos }: PetOverlayProps)
       if (useElectron) {
         // Electron 下拖拽由主进程驱动整窗，这里仅结束拖拽
         bridgeRef.current?.endDrag();
+        // 通知"看鼠标大脑"结束拖拽态
+        mouseRef.current.setDragging(false);
+        dragging.current = false;
         return;
       }
       // 仅在确有拖拽（dragging 且坐标变化）时落盘一次；纯 mouseup 写，零 debounce。
@@ -143,6 +166,99 @@ export function PetOverlay({ instance, onClose, onPersistPos }: PetOverlayProps)
     };
   }, [instanceId, useElectron]);
 
+  // 鼠标互动模式：接驳主进程下发的光标相对信息 / 点击事件（Electron），
+  // 或用真实 DOM 鼠标事件兜底（Web 预览）。仅 'mouse' 模式生效。
+  useEffect(() => {
+    if (mode !== 'mouse') return;
+    const src = mouseRef.current;
+    const electronApi = (window as any).electron;
+    const canvas = canvasRef.current;
+
+    // 上报宠物中心相对窗口偏移（Electron：主进程据此算光标相对位置）
+    if (electronApi) {
+      electronApi.setPetOffset(instanceId, pos.x + 96, pos.y + 104);
+    }
+
+    let removeCursor: (() => void) | undefined;
+    let removeClick: (() => void) | undefined;
+    let removeDbl: (() => void) | undefined;
+    let removeTyping: (() => void) | undefined;
+    let removeMoving: (() => void) | undefined;
+    let removeReview: (() => void) | undefined;
+    const lastMouse = { x: 0, y: 0, t: 0 };
+
+    if (electronApi) {
+      removeCursor = electronApi.onPetCursor((info: any) => src.setCursor(info));
+      removeClick = electronApi.onPetClick(() => src.triggerClick());
+      removeDbl = electronApi.onPetDoubleClick(() => src.triggerFailed());
+      // 三连点（主进程判定）→ 审阅：review 播完自动进入 waiting（链）
+      removeReview = electronApi.onPetReview(() => src.triggerReview());
+      // 打字陪伴（主进程键盘监听下发）：触发 running 态让宠物跑去看你正在用的窗口
+      removeTyping = electronApi.onPetTyping?.((p: any) => src.setTyping(!!p?.typing));
+      removeMoving = electronApi.onPetMoving?.((p: any) => src.setMoving(!!p?.moving));
+      // 拖动方向由主进程按真实窗口位移算好后下发（避免渲染进程用 clientX 抖动误判）
+      const removeDragDir = electronApi.onPetDragDir((dir: 'left' | 'right') =>
+        src.setDragging(true, dir),
+      );
+      const prevRemoveCursor = removeCursor;
+      removeCursor = () => {
+        prevRemoveCursor?.();
+        removeDragDir?.();
+      };
+    } else if (canvas) {
+      const onMove = (e: MouseEvent) => {
+        const rect = canvas.getBoundingClientRect();
+        const cx = rect.left + rect.width / 2;
+        const cy = rect.top + rect.height / 2;
+        const dx = e.clientX - cx;
+        const dy = e.clientY - cy;
+        const dist = Math.hypot(dx, dy);
+        const step = lastMouse.t
+          ? Math.hypot(e.clientX - lastMouse.x, e.clientY - lastMouse.y)
+          : 0;
+        const moving = step > 2;
+        const speed = step;
+        lastMouse.x = e.clientX;
+        lastMouse.y = e.clientY;
+        lastMouse.t = Date.now();
+        src.setCursor({ dx, dy, dist, moving, speed });
+      };
+      // 连点计数器：与 Electron 主进程一致（单→跳跃 / 双→失败受惊 / 三连→审阅）
+      let cc = 0;
+      let ccTimer: ReturnType<typeof setTimeout> | null = null;
+      const onClick = () => {
+        cc += 1;
+        if (cc >= 3) {
+          if (ccTimer) { clearTimeout(ccTimer); ccTimer = null; }
+          cc = 0;
+          src.triggerReview();
+          return;
+        }
+        if (ccTimer) clearTimeout(ccTimer);
+        ccTimer = setTimeout(() => {
+          if (cc === 1) src.triggerClick();
+          else if (cc === 2) src.triggerFailed();
+          cc = 0;
+          ccTimer = null;
+        }, 260);
+      };
+      window.addEventListener('mousemove', onMove);
+      canvas.addEventListener('click', onClick);
+      removeCursor = () => window.removeEventListener('mousemove', onMove);
+      removeClick = () => canvas.removeEventListener('click', onClick);
+      removeDbl = () => {};
+    }
+
+    return () => {
+      removeCursor?.();
+      removeClick?.();
+      removeDbl?.();
+      removeReview?.();
+      removeTyping?.();
+      removeMoving?.();
+    };
+  }, [mode, instanceId, pos.x, pos.y]);
+
   // 点击空白处关闭菜单
   useEffect(() => {
     if (!menu) return;
@@ -155,6 +271,9 @@ export function PetOverlay({ instance, onClose, onPersistPos }: PetOverlayProps)
     if (useElectron) {
       // 拖整窗：offset = 光标相对窗口左上角（宠物窗视口即窗口本身）
       bridgeRef.current?.beginDrag({ x: e.clientX, y: e.clientY });
+      // 通知"看鼠标大脑"进入拖拽态（奔跑方向由主进程下发的 pet-drag-dir 决定）
+      dragging.current = true;
+      mouseRef.current.setDragging(true);
       return;
     }
     dragging.current = true;
@@ -168,8 +287,17 @@ export function PetOverlay({ instance, onClose, onPersistPos }: PetOverlayProps)
     setMenu({ x: Math.max(4, Math.min(e.clientX, maxX)), y: e.clientY });
   };
 
-  /** 仅关闭并移除当前这一只浮层。 */
-  const handleClose = () => onClose(instanceId);
+  /** 仅关闭并移除当前这一只浮层。
+   *  电子宠物窗（?mode=pet）：红 × 先播 failed 出错挣扎 FAILED_MS，再真正销毁移除；
+   *  Web 预览：直接关闭（无桌宠窗口生命周期，不需要挣扎动画）。 */
+  const handleClose = () => {
+    if (useElectron) {
+      mouseRef.current.triggerFailed();
+      setTimeout(() => onClose(instanceId), FAILED_MS);
+    } else {
+      onClose(instanceId);
+    }
+  };
 
   const selectState = (s: PetState) => {
     manualRef.current.set(s);
@@ -179,6 +307,11 @@ export function PetOverlay({ instance, onClose, onPersistPos }: PetOverlayProps)
 
   const toggleAutodemo = () => {
     setMode((m) => (m === 'autodemo' ? 'manual' : 'autodemo'));
+    setMenu(null);
+  };
+
+  const toggleMouse = () => {
+    setMode((m) => (m === 'mouse' ? 'manual' : 'mouse'));
     setMenu(null);
   };
 
@@ -245,8 +378,10 @@ export function PetOverlay({ instance, onClose, onPersistPos }: PetOverlayProps)
           y={menu.y}
           current={current}
           autodemo={mode === 'autodemo'}
+          mouse={mode === 'mouse'}
           onSelect={selectState}
           onToggleAutodemo={toggleAutodemo}
+          onToggleMouse={toggleMouse}
           onQuit={handleClose}
           onOpenStudio={useElectron ? openStudio : undefined}
         />

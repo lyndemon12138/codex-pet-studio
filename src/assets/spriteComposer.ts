@@ -27,25 +27,33 @@ import {
   type StateLayoutEntry,
 } from './sheetLayout';
 
-/** 将每态有序帧拼合为精灵图 Blob（动态高度：totalRows × FRAME_H）。 */
+/**
+ * 将每态有序帧拼合为精灵图 Blob（动态高度：totalRows × FRAME_H）。
+ * @param perStateFrames 每态帧
+ * @param lookFrames 可选，16 向 look 转头帧（Hatch Pet v2 第 9/10 行素材）。
+ *   提供且长度 >= 16 时，追加 2 行（dir 0..7 / 8..15）到精灵图末尾，总行数 +2。
+ */
 export async function compose(
   perStateFrames: Map<PetState, Frame[]>,
+  lookFrames?: Frame[],
 ): Promise<Blob> {
   const { layout, totalRows } = computeStateLayout(perStateFrames);
+  const hasLook = !!lookFrames && lookFrames.length >= 16;
+  const totalWithLook = totalRows + (hasLook ? 2 : 0);
 
   // P1-02 ①：超大精灵图（超过 Safari 安全阈值）预警（控制台）。
-  if (totalRows > TOTAL_ROWS_WARN) {
-    const pixelH = totalRows * FRAME_H;
+  if (totalWithLook > TOTAL_ROWS_WARN) {
+    const pixelH = totalWithLook * FRAME_H;
     const megaPixels = ((SHEET_W * pixelH) / 1e6).toFixed(1);
     console.warn(
-      `[spriteComposer] 精灵图总行数 ${totalRows} 超过安全阈值 ${TOTAL_ROWS_WARN}` +
+      `[spriteComposer] 精灵图总行数 ${totalWithLook} 超过安全阈值 ${TOTAL_ROWS_WARN}` +
         `（约 ${megaPixels}M 像素），Safari 可能无法渲染，导出 / 合成可能较慢。`,
     );
   }
 
   const canvas = document.createElement('canvas');
   canvas.width = SHEET_W;
-  canvas.height = totalRows * FRAME_H;
+  canvas.height = totalWithLook * FRAME_H;
   const ctx = canvas.getContext('2d');
   if (!ctx) throw new Error('无法创建精灵图画布上下文');
 
@@ -75,6 +83,16 @@ export async function compose(
       const x = col * FRAME_W;
       const y = row * FRAME_H;
       ctx.drawImage(img, x, y, FRAME_W, FRAME_H);
+    }
+  }
+
+  // look 转头帧：追加在 9 态之后（引擎按 rows-2 定位起始行）。
+  if (hasLook) {
+    for (let i = 0; i < 16; i += 1) {
+      const img = await blobToImage(lookFrames[i].blob);
+      const row = totalRows + Math.floor(i / COLS);
+      const col = i % COLS;
+      ctx.drawImage(img, col * FRAME_W, row * FRAME_H, FRAME_W, FRAME_H);
     }
   }
 

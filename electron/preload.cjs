@@ -6,8 +6,44 @@ contextBridge.exposeInMainWorld('electron', {
   invoke: (channel, data) => ipcRenderer.invoke(channel, data),
   setAlwaysOnTop: (on) => ipcRenderer.invoke('always-on-top', on),
   setClickThrough: (on) => ipcRenderer.invoke('click-through', on),
+  setPetOffset: (instanceId, x, y) => ipcRenderer.invoke('set-pet-offset', instanceId, x, y),
   startDrag: (offset) => ipcRenderer.invoke('drag-start', offset),
   endDrag: () => ipcRenderer.invoke('drag-end'),
+  onPetCursor: (cb) => {
+    const wrapped = (_event, info) => cb(info);
+    ipcRenderer.on('pet-cursor', wrapped);
+    return () => ipcRenderer.removeListener('pet-cursor', wrapped);
+  },
+  onPetClick: (cb) => {
+    const wrapped = () => cb();
+    ipcRenderer.on('pet-click', wrapped);
+    return () => ipcRenderer.removeListener('pet-click', wrapped);
+  },
+  onPetDoubleClick: (cb) => {
+    const wrapped = () => cb();
+    ipcRenderer.on('pet-dblclick', wrapped);
+    return () => ipcRenderer.removeListener('pet-dblclick', wrapped);
+  },
+  onPetReview: (cb) => {
+    const wrapped = () => cb();
+    ipcRenderer.on('pet-review', wrapped);
+    return () => ipcRenderer.removeListener('pet-review', wrapped);
+  },
+  onPetDragDir: (cb) => {
+    const wrapped = (_event, payload) => cb(payload.dir);
+    ipcRenderer.on('pet-drag-dir', wrapped);
+    return () => ipcRenderer.removeListener('pet-drag-dir', wrapped);
+  },
+  onPetTyping: (cb) => {
+    const wrapped = (_event, payload) => cb(payload);
+    ipcRenderer.on('pet-typing', wrapped);
+    return () => ipcRenderer.removeListener('pet-typing', wrapped);
+  },
+  onPetMoving: (cb) => {
+    const wrapped = (_event, payload) => cb(payload);
+    ipcRenderer.on('pet-moving', wrapped);
+    return () => ipcRenderer.removeListener('pet-moving', wrapped);
+  },
   openStudio: () => ipcRenderer.invoke('open-studio'),
   quit: () => ipcRenderer.invoke('quit'),
   showPet: () => ipcRenderer.invoke('show-pet'),

@@ -207,6 +207,11 @@ export interface StateSource {
   getCurrentState(): PetState;
   /** 注册状态变化回调（手动切态 / 自动演示切换时触发）。 */
   onChange(cb: (s: PetState) => void): void;
+  /**
+   * 可选：返回当前 16 向转头方向（0..15，null=不转头）。
+   * 引擎在绘制前优先读取，若非 null 且有 look 素材则渲染转头帧。
+   */
+  getLookDirection?(): number | null;
 }
 
 // ---- 平台桥接接口 ----

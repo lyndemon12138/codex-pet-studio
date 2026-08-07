@@ -282,6 +282,7 @@ function App() {
       const petId = await saveImportedPet(
         importPreview.config,
         importPreview.frames,
+        importPreview.lookFrames,
       );
       // 先设置 active，再 refresh，避免 refresh 时读到旧的 active 导致界面抖动回旧宠物。
       db.setActivePet(petId);
@@ -344,7 +345,8 @@ function App() {
     const meta = pets.activePet;
     if (!meta) return;
     const frames = await pets.loadAllFrames(meta.id);
-    const blob = await buildPetJsonBlob(meta, frames, opts);
+    const lookFrames = await db.getLookFrames(meta.id);
+    const blob = await buildPetJsonBlob(meta, frames, opts, lookFrames);
     downloadBlob(blob, `${meta.id}.pet.json`);
     setExportInfo(deriveExportInfo(frames, opts));
   };
@@ -353,7 +355,8 @@ function App() {
     const meta = pets.activePet;
     if (!meta) return;
     const frames = await pets.loadAllFrames(meta.id);
-    const blob = await buildSpriteSheet(frames, opts);
+    const lookFrames = await db.getLookFrames(meta.id);
+    const blob = await buildSpriteSheet(frames, opts, lookFrames);
     downloadBlob(blob, `${meta.id}.spritesheet.webp`);
     setExportInfo(deriveExportInfo(frames, opts));
   };
@@ -362,7 +365,8 @@ function App() {
     const meta = pets.activePet;
     if (!meta) return;
     const frames = await pets.loadAllFrames(meta.id);
-    const blob = await exportZip(meta, frames, opts);
+    const lookFrames = await db.getLookFrames(meta.id);
+    const blob = await exportZip(meta, frames, opts, lookFrames);
     downloadBlob(blob, `${meta.id}.zip`);
     setExportInfo(deriveExportInfo(frames, opts));
   };

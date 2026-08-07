@@ -22,12 +22,18 @@ import { decodeGif } from './gifDecoder';
 import { extractVideoFrames } from './videoExtractor';
 import { computeStateLayout } from './sheetLayout';
 
-/** 由宠物元数据 + 每态帧生成 PetConfig。 */
+/**
+ * 由宠物元数据 + 每态帧生成 PetConfig。
+ * @param lookFrames 可选，16 向 look 转头帧。提供且长度 >= 16 时，总行数 +2（rows/height 同步）。
+ */
 export function buildPetConfig(
   meta: PetMeta,
   perStateFrames: Map<PetState, Frame[]>,
+  lookFrames?: Frame[],
 ): PetConfig {
   const { layout, totalRows } = computeStateLayout(perStateFrames);
+  const hasLook = !!lookFrames && lookFrames.length >= 16;
+  const finalRows = totalRows + (hasLook ? 2 : 0);
   const states = {} as Record<PetState, StateMapping>;
   for (const state of STATE_ORDER) {
     const entry = layout[state];
@@ -45,11 +51,11 @@ export function buildPetConfig(
     spriteSheet: {
       file: 'spritesheet.webp',
       width: SHEET_W,
-      height: totalRows * FRAME_H,
+      height: finalRows * FRAME_H,
       frameWidth: FRAME_W,
       frameHeight: FRAME_H,
       columns: COLS,
-      rows: totalRows,
+      rows: finalRows,
     },
     states,
     defaultFps: meta.defaultFps,

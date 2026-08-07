@@ -77,6 +77,8 @@ export interface ImporterDeps {
 export interface ImportedPet {
   config: PetConfig;
   frames: Map<PetState, Frame[]>;
+  /** 16 向 look 转头帧（Hatch Pet v2 第 9/10 行的素材；标准 9 行图为空数组）。 */
+  lookFrames: Frame[];
 }
 
 // ---------------------------------------------------------------------------
@@ -322,6 +324,30 @@ async function readValidationCells(
   }
 }
 
+/**
+ * 从精灵图最后两行切出 16 向 look 转头帧（Hatch Pet v2 第 9/10 行）。
+ * 标准 9 行图（高/FRAME_H < 11）无此行，返回空数组。
+ * 顺序：先第 9 行（dir 0..7）后第 10 行（dir 8..15），与引擎 quantizeDir / drawLook 对齐。
+ * @param img 已加载的精灵图（宽 1536）
+ * @param deps 注入依赖（chromaKey 抠除品红背景）
+ */
+async function sliceLookFrames(
+  img: HTMLImageElement,
+  deps: ImporterDeps,
+): Promise<Frame[]> {
+  const rows = Math.round(img.naturalHeight / FRAME_H);
+  if (rows < 11) return [];
+  const out: Frame[] = [];
+  for (let r = rows - 2; r < rows; r += 1) {
+    for (let c = 0; c < COLS; c += 1) {
+      out.push(
+        await deps.sliceCell(img, c * FRAME_W, r * FRAME_H, FRAME_W, FRAME_H, true),
+      );
+    }
+  }
+  return out;
+}
+
 /** 由 PetConfig 推导 PetMeta（缺省字段按当前时间 / 默认常量回填）。 */
 function configToMeta(config: PetConfig): PetMeta {
   const now = new Date().toISOString();
@@ -383,7 +409,8 @@ async function importNative(
   }
 
   const built = buildPetConfig(configToMeta(json), frames);
-  return { config: built, frames };
+  const lookFrames = await sliceLookFrames(img, deps);
+  return { config: built, frames, lookFrames };
 }
 
 /**
@@ -441,7 +468,8 @@ async function importPetdex(
   };
 
   const built = buildPetConfig(meta, frames);
-  return { config: built, frames };
+  const lookFrames = await sliceLookFrames(img, deps);
+  return { config: built, frames, lookFrames };
 }
 
 // ---------------------------------------------------------------------------
@@ -519,6 +547,7 @@ async function resolveUniqueId(
 export async function saveImportedPet(
   config: PetConfig,
   frames: Map<PetState, Frame[]>,
+  lookFrames: Frame[] = [],
 ): Promise<string> {
   const { id, name } = await resolveUniqueId(config.id, config.name);
   const now = new Date().toISOString();
@@ -535,6 +564,7 @@ export async function saveImportedPet(
   for (const state of STATE_ORDER) {
     await db.saveFrames(id, state, frames.get(state) ?? []);
   }
+  await db.saveLookFrames(id, lookFrames);
   return id;
 }
 
@@ -543,6 +573,10 @@ export async function importAndSavePet(
   zipFile: File,
 ): Promise<{ config: PetConfig; petId: string }> {
   const imported = await importPetZipDetailed(zipFile);
-  const petId = await saveImportedPet(imported.config, imported.frames);
+  const petId = await saveImportedPet(
+    imported.config,
+    imported.frames,
+    imported.lookFrames,
+  );
   return { config: imported.config, petId };
 }

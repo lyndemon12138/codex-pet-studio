@@ -10,10 +10,17 @@ import type { Frame, PetMeta, PetState } from '../types';
 import { STATE_ORDER } from '../constants/pet';
 
 const DB_NAME = 'codex-pet-studio';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const STORE_PETS = 'pets';
 const STORE_FRAMES = 'frames';
+const STORE_LOOKFRAMES = 'lookframes';
 const ACTIVE_KEY = 'codex-pet-active';
+
+/** look 转头帧记录（独立于 9 态帧存储，keyPath 为 petId）。 */
+interface LookFrameRecord {
+  petId: string;
+  frames: Frame[];
+}
 
 /** 每态帧记录。 */
 interface FrameRecord {
@@ -39,6 +46,9 @@ class PetDB {
           database.createObjectStore(STORE_FRAMES, {
             keyPath: ['petId', 'state'],
           });
+        }
+        if (!database.objectStoreNames.contains(STORE_LOOKFRAMES)) {
+          database.createObjectStore(STORE_LOOKFRAMES, { keyPath: 'petId' });
         }
       };
       req.onsuccess = () => resolve(req.result);
@@ -87,6 +97,8 @@ class PetDB {
     // 删除该宠物所有帧记录（复合键 [petId, state] 范围删除）
     const range = IDBKeyRange.bound([id, ''], [id, '￿']);
     await this.run(STORE_FRAMES, 'readwrite', (s) => s.delete(range));
+    // 删除该宠物的 look 转头帧记录
+    await this.run(STORE_LOOKFRAMES, 'readwrite', (s) => s.delete(id));
   }
 
   // ---- 帧存储 ----
@@ -121,6 +133,22 @@ class PetDB {
       if (!map.has(state)) map.set(state, []);
     }
     return map;
+  }
+
+  /** 保存某宠物的 16 向 look 转头帧（独立于 9 态帧，keyPath 为 petId）。 */
+  async saveLookFrames(petId: string, frames: Frame[]): Promise<void> {
+    const rec: LookFrameRecord = { petId, frames };
+    await this.run(STORE_LOOKFRAMES, 'readwrite', (s) => s.put(rec));
+  }
+
+  /** 读取某宠物的 look 转头帧；无记录返回空数组。 */
+  async getLookFrames(petId: string): Promise<Frame[]> {
+    const rec = await this.run<LookFrameRecord | undefined>(
+      STORE_LOOKFRAMES,
+      'readonly',
+      (s) => s.get(petId),
+    );
+    return rec?.frames ?? [];
   }
 
   // ---- 当前选中宠物（localStorage，同步）----

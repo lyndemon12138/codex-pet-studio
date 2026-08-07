@@ -57,9 +57,10 @@ export function downsampleForCodex(
 export async function buildSpriteSheet(
   frames: Map<PetState, Frame[]>,
   opts?: ExportOptions,
+  lookFrames?: Frame[],
 ): Promise<Blob> {
   const eff = opts?.codexCompat ? downsampleForCodex(frames).frames : frames;
-  return compose(eff);
+  return compose(eff, lookFrames);
 }
 
 /** 生成 PetConfig（pet.json 结构）。 */
@@ -67,9 +68,10 @@ export function buildConfig(
   meta: PetMeta,
   frames: Map<PetState, Frame[]>,
   opts?: ExportOptions,
+  lookFrames?: Frame[],
 ): PetConfig {
   const eff = opts?.codexCompat ? downsampleForCodex(frames).frames : frames;
-  return buildPetConfig(meta, eff);
+  return buildPetConfig(meta, eff, lookFrames);
 }
 
 /** 导出 pet.json 文本 Blob。 */
@@ -77,8 +79,9 @@ export async function buildPetJsonBlob(
   meta: PetMeta,
   frames: Map<PetState, Frame[]>,
   opts?: ExportOptions,
+  lookFrames?: Frame[],
 ): Promise<Blob> {
-  const config = buildConfig(meta, frames, opts);
+  const config = buildConfig(meta, frames, opts, lookFrames);
   return new Blob([JSON.stringify(config, null, 2)], {
     type: 'application/json',
   });
@@ -89,10 +92,11 @@ export async function exportZip(
   meta: PetMeta,
   frames: Map<PetState, Frame[]>,
   opts?: ExportOptions,
+  lookFrames?: Frame[],
 ): Promise<Blob> {
   const eff = opts?.codexCompat ? downsampleForCodex(frames).frames : frames;
-  const sheetBlob = await compose(eff);
-  const config = buildPetConfig(meta, eff);
+  const sheetBlob = await compose(eff, lookFrames);
+  const config = buildPetConfig(meta, eff, lookFrames);
   const zip = new JSZip();
   const folder = zip.folder(`${ZIP_ROOT}/${meta.id}`);
   if (!folder) throw new Error('创建 zip 文件夹失败');

@@ -65,7 +65,7 @@ async function seedPresetPet(): Promise<void> {
     const blob = await resp.blob();
     const file = new File([blob], 'preset-pet.zip', { type: 'application/zip' });
     const imported = await importPetZipDetailed(file);
-    await saveImportedPet(imported.config, imported.frames);
+    await saveImportedPet(imported.config, imported.frames, imported.lookFrames);
   })().catch((e) => console.error('[usePets] 预设宠物播种失败', e));
   await seedPresetPromise;
 }

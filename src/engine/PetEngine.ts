@@ -28,6 +28,8 @@ export class PetEngine {
   private frameIndex = 0;
   private lastTs = 0;
   private acc = 0;
+  /** look 转头帧起始行（精灵图最后两行）；无 look 素材时为 -1。 */
+  private lookBaseRow = -1;
 
   constructor(canvas: HTMLCanvasElement) {
     canvas.width = FRAME_W;
@@ -45,6 +47,9 @@ export class PetEngine {
     this.lastTs = 0;
     this.acc = 0;
     this.currentState = FALLBACK_STATE;
+    // look 转头帧位于精灵图最后两行（Hatch Pet v2 = 11 行时的 9/10 行）
+    const rows = config?.spriteSheet?.rows ?? 0;
+    this.lookBaseRow = rows >= 11 ? rows - 2 : -1;
   }
 
   /** 绑定状态源（可随时切换：手动 ↔ 自动演示）。 */
@@ -96,6 +101,12 @@ export class PetEngine {
 
   private renderState(state: PetState, ts: number): void {
     const ctx = this.ctx!;
+    // 优先渲染 look 转头帧（覆盖在 idle 等基础态之上）
+    const lookDir = this.source?.getLookDirection?.() ?? null;
+    if (lookDir !== null && this.lookBaseRow >= 0) {
+      this.drawLook(lookDir);
+      return;
+    }
     const fallback = this.frameCountFor(state) > 0 ? state : FALLBACK_STATE;
     if (fallback !== this.currentState) {
       this.currentState = fallback;
@@ -126,5 +137,18 @@ export class PetEngine {
       this.frameIndex,
       startRowOf(this.config!.states[fallback], STATE_ORDER.indexOf(fallback)),
     );
+  }
+
+  /** 绘制 16 向转头帧：look 两行各 8 向（row0=0..7，row1=8..15），每向单帧。 */
+  private drawLook(dir: number): void {
+    const ctx = this.ctx!;
+    const sheet = this.sheet;
+    if (!sheet) return;
+    const row = this.lookBaseRow + (dir < 8 ? 0 : 1);
+    const col = ((dir % 8) + 8) % 8;
+    const sx = col * FRAME_W;
+    const sy = row * FRAME_H;
+    ctx.clearRect(0, 0, FRAME_W, FRAME_H);
+    ctx.drawImage(sheet, sx, sy, FRAME_W, FRAME_H, 0, 0, FRAME_W, FRAME_H);
   }
 }
