@@ -43,6 +43,38 @@ const dragStartMap = new Map();
  *  3 下→直接发 pet-review（审阅）。 */
 const pendingClickMap = new Map();
 
+// 全局交互配置（右键「停止鼠标互动」/「打字陪伴」总开关）：跨宠物窗共享，持久化到 userData。
+// 所有宠物独立窗口通过 global-config 广播同步；任意一只菜单改动即影响全部。
+let globalConfig = { mouseInteraction: true, typingCompanion: true };
+function getGlobalCfgFile() {
+  return path.join(app.getPath('userData'), 'global-config.json');
+}
+function loadGlobalConfig() {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(getGlobalCfgFile(), 'utf8'));
+    if (parsed && typeof parsed === 'object') {
+      globalConfig = {
+        mouseInteraction: parsed.mouseInteraction !== false,
+        typingCompanion: parsed.typingCompanion !== false,
+      };
+    }
+  } catch (_) {
+    /* 默认全开 */
+  }
+}
+function saveGlobalConfig() {
+  try {
+    fs.writeFileSync(getGlobalCfgFile(), JSON.stringify(globalConfig));
+  } catch (_) {
+    /* ignore */
+  }
+}
+function broadcastGlobalConfig() {
+  for (const w of petWindows.values()) {
+    if (!w.isDestroyed()) w.webContents.send('global-config', globalConfig);
+  }
+}
+
 const MIME = {
   '.html': 'text/html',
   '.js': 'text/javascript',
@@ -240,7 +272,7 @@ function startInputPoller() {
       if (recentlyActive) {
         // 2) 提交门槛：本次突发里有 >=2 次按键才算"真的在写字"，
         //    避免单击/误触一下就让宠物跑一小段
-        if (!wantCompanion && keyBurstCount >= 2 && rawFgWin) {
+        if (!wantCompanion && keyBurstCount >= 2 && rawFgWin && globalConfig.typingCompanion) {
           wantCompanion = true;
           targetWindow = rawFgWin; // 立即以当前窗口为目标
           lastRawFgAt = now;
@@ -439,6 +471,8 @@ function createPetWindowFor(instanceId, petId) {
   };
   w.webContents.on('did-finish-load', () => {
     w.setIgnoreMouseEvents(false);
+    // 新窗载入即下发当前全局交互配置（右键开关状态跨窗同步）
+    w.webContents.send('global-config', globalConfig);
     hoverTimer = setInterval(updateHoverIgnore, 16);
   });
   w.on('closed', () => {
@@ -513,6 +547,36 @@ function stopDrag() {
 }
 
 function registerIpc() {
+  // 读取已持久化的全局交互配置（app ready 后 userData 可用）
+  loadGlobalConfig();
+
+  // 渲染进程读取当前全局交互配置（右键开关），用于初始化菜单态
+  ipcMain.handle('get-global-config', () => globalConfig);
+  // 渲染进程更新全局交互配置：合并字段 → 存盘 → 广播给所有宠物窗
+  ipcMain.handle('set-global-config', (e, partial) => {
+    if (partial && typeof partial === 'object') {
+      if (typeof partial.mouseInteraction === 'boolean') {
+        globalConfig.mouseInteraction = partial.mouseInteraction;
+      }
+      if (typeof partial.typingCompanion === 'boolean') {
+        globalConfig.typingCompanion = partial.typingCompanion;
+        // 关闭打字陪伴：除挡住 running 动画（渲染层 runningEnabled）外，
+        // 还要立即刹停正在进行的窗口位移，否则宠物会继续"跑"向当前窗口
+        if (!globalConfig.typingCompanion && wantCompanion) {
+          wantCompanion = false;
+          if (moving) {
+            moving = false;
+            broadcastMoving(false);
+          }
+          stopMoveLoop();
+        }
+      }
+    }
+    saveGlobalConfig();
+    broadcastGlobalConfig();
+    return globalConfig;
+  });
+
   ipcMain.handle('always-on-top', (e, on) => {
     const win = BrowserWindow.fromWebContents(e.sender);
     if (win) win.setAlwaysOnTop(!!on, 'screen-saver');

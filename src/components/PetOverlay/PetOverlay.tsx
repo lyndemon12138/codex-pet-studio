@@ -59,6 +59,25 @@ export function PetOverlay({ instance, onClose, onPersistPos }: PetOverlayProps)
   const [mode, setMode] = useState<'manual' | 'autodemo' | 'mouse'>('mouse');
   const [current, setCurrent] = useState<PetState>('idle');
 
+  // 关闭按钮 hover 显隐：默认隐藏，鼠标移到宠物身上才显示，移开立即消失（瞬间切换，无延时无淡入淡出）
+  const [hovering, setHovering] = useState(false);
+  const hoveringRef = useRef(false);
+  const setHover = (inB: boolean) => {
+    if (inB === hoveringRef.current) return; // 仅边界翻转时更新，避免每帧重渲染
+    hoveringRef.current = inB;
+    setHovering(inB);
+  };
+
+  // 全局交互配置（右键「停止鼠标互动」/「打字陪伴」总开关），由主进程广播同步所有宠物窗
+  const [globalCfg, setGlobalCfg] = useState<{
+    mouseInteraction: boolean;
+    typingCompanion: boolean;
+  }>({ mouseInteraction: true, typingCompanion: true });
+  const globalCfgRef = useRef(globalCfg);
+  useEffect(() => {
+    globalCfgRef.current = globalCfg;
+  }, [globalCfg]);
+
   const dragging = useRef(false);
   const dragOffset = useRef({ x: 0, y: 0 });
 
@@ -100,16 +119,14 @@ export function PetOverlay({ instance, onClose, onPersistPos }: PetOverlayProps)
         const config = buildPetConfig(meta, frames, lookFrames);
         const canvas = canvasRef.current;
         if (!canvas || cancelled) return;
-        const source =
-          mode === 'autodemo'
-            ? autoRef.current
-            : mode === 'mouse'
-              ? mouseRef.current
-              : manualRef.current;
+        const source = mode === 'autodemo' ? autoRef.current : mouseRef.current;
         source.onChange((s) => setCurrent(s));
         if (mode === 'autodemo') autoRef.current.start();
-        if (mode === 'mouse') {
+        if (mode !== 'autodemo') {
           mouseRef.current.setSheetRows(config.spriteSheet.rows);
+          // 应用当前全局交互开关（右键「停止鼠标互动」/「打字陪伴」）
+          mouseRef.current.setMouseEnabled(globalCfgRef.current.mouseInteraction);
+          mouseRef.current.setRunningEnabled(globalCfgRef.current.typingCompanion);
           mouseRef.current.start();
         }
         await start(canvas, config, sheetBlob, source);
@@ -188,7 +205,11 @@ export function PetOverlay({ instance, onClose, onPersistPos }: PetOverlayProps)
     const lastMouse = { x: 0, y: 0, t: 0 };
 
     if (electronApi) {
-      removeCursor = electronApi.onPetCursor((info: any) => src.setCursor(info));
+      removeCursor = electronApi.onPetCursor((info: any) => {
+        src.setCursor(info);
+        // 主进程下发的光标相对坐标（相对宠物中心）；进入画布范围即视为悬停
+        setHover(Math.abs(info?.dx ?? 0) <= 100 && Math.abs(info?.dy ?? 0) <= 110);
+      });
       removeClick = electronApi.onPetClick(() => src.triggerClick());
       removeDbl = electronApi.onPetDoubleClick(() => src.triggerFailed());
       // 三连点（主进程判定）→ 审阅：review 播完自动进入 waiting（链）
@@ -222,6 +243,8 @@ export function PetOverlay({ instance, onClose, onPersistPos }: PetOverlayProps)
         lastMouse.y = e.clientY;
         lastMouse.t = Date.now();
         src.setCursor({ dx, dy, dist, moving, speed });
+        // Web 兜底：光标进入画布范围视为悬停，离开由 root onMouseLeave 收起
+        setHover(Math.abs(dx) <= 100 && Math.abs(dy) <= 110);
       };
       // 连点计数器：与 Electron 主进程一致（单→跳跃 / 双→失败受惊 / 三连→审阅）
       let cc = 0;
@@ -258,6 +281,32 @@ export function PetOverlay({ instance, onClose, onPersistPos }: PetOverlayProps)
       removeMoving?.();
     };
   }, [mode, instanceId, pos.x, pos.y]);
+
+  // 全局交互配置：Electron 下监听主进程广播 + 挂载时主动拉取初始值；
+  // Web 预览无主进程，applyGlobal 直接 setGlobalCfg 本窗内生效。
+  useEffect(() => {
+    const electronApi = (window as any).electron;
+    if (!electronApi) return;
+    let remove: (() => void) | undefined;
+    (async () => {
+      try {
+        const cfg = await electronApi.getGlobalConfig();
+        if (cfg) setGlobalCfg(cfg);
+      } catch (_) {
+        /* 保持默认 */
+      }
+      remove = electronApi.onGlobalConfig((cfg: any) => {
+        if (cfg) setGlobalCfg(cfg);
+      });
+    })();
+    return () => remove?.();
+  }, []);
+
+  // 全局开关变化 → 实时门控鼠标大脑（无需重建引擎）
+  useEffect(() => {
+    mouseRef.current.setMouseEnabled(globalCfg.mouseInteraction);
+    mouseRef.current.setRunningEnabled(globalCfg.typingCompanion);
+  }, [globalCfg.mouseInteraction, globalCfg.typingCompanion]);
 
   // 点击空白处关闭菜单
   useEffect(() => {
@@ -305,13 +354,20 @@ export function PetOverlay({ instance, onClose, onPersistPos }: PetOverlayProps)
     setMenu(null);
   };
 
+  // 自动演示保持 per-pet 独立（不受全局「停止鼠标互动」影响）
   const toggleAutodemo = () => {
-    setMode((m) => (m === 'autodemo' ? 'manual' : 'autodemo'));
+    setMode((m) => (m === 'autodemo' ? 'mouse' : 'autodemo'));
     setMenu(null);
   };
 
-  const toggleMouse = () => {
-    setMode((m) => (m === 'mouse' ? 'manual' : 'mouse'));
+  // 全局「鼠标互动」总开关：任意一只宠物的菜单改动即影响所有宠物（主进程存盘 + 广播）
+  const applyGlobal = (partial: { mouseInteraction?: boolean; typingCompanion?: boolean }) => {
+    const electronApi = (window as any).electron;
+    if (electronApi) {
+      electronApi.setGlobalConfig(partial); // 主进程存盘 + 广播，本窗也会收到回传
+    } else {
+      setGlobalCfg((prev) => ({ ...prev, ...partial }));
+    }
     setMenu(null);
   };
 
@@ -320,7 +376,8 @@ export function PetOverlay({ instance, onClose, onPersistPos }: PetOverlayProps)
     setMenu(null);
   };
 
-  // 关闭按钮：Electron 宠物窗内移到窗内可见位置（原 -10 会超出小窗不可点）
+  // 关闭按钮：默认隐藏（opacity 0 + 不接收点击），仅 hover 桌宠时显示；移开立即消失（无延时）。
+  // 隐藏时 pointerEvents:none，避免"偷"走画布右上角的单击触发其他态。
   const closeBtnStyle = useElectron
     ? {
         position: 'absolute' as const,
@@ -336,7 +393,8 @@ export function PetOverlay({ instance, onClose, onPersistPos }: PetOverlayProps)
         lineHeight: '22px',
         textAlign: 'center' as const,
         cursor: 'pointer',
-        pointerEvents: 'auto' as const,
+        opacity: hovering ? 1 : 0,
+        pointerEvents: (hovering ? 'auto' : 'none') as 'auto' | 'none',
       }
     : {
         position: 'absolute' as const,
@@ -352,11 +410,17 @@ export function PetOverlay({ instance, onClose, onPersistPos }: PetOverlayProps)
         lineHeight: '22px',
         textAlign: 'center' as const,
         cursor: 'pointer',
-        pointerEvents: 'auto' as const,
+        opacity: hovering ? 1 : 0,
+        pointerEvents: (hovering ? 'auto' : 'none') as 'auto' | 'none',
       };
 
   return (
-    <div ref={rootRef} className="pet-overlay-root" style={{ left: pos.x, top: pos.y }}>
+    <div
+      ref={rootRef}
+      className="pet-overlay-root"
+      style={{ left: pos.x, top: pos.y }}
+      onMouseLeave={() => setHover(false)}
+    >
       <canvas
         ref={canvasRef}
         className="pet-canvas"
@@ -378,10 +442,11 @@ export function PetOverlay({ instance, onClose, onPersistPos }: PetOverlayProps)
           y={menu.y}
           current={current}
           autodemo={mode === 'autodemo'}
-          mouse={mode === 'mouse'}
+          mouseInteraction={globalCfg.mouseInteraction}
+          typingCompanion={globalCfg.typingCompanion}
           onSelect={selectState}
           onToggleAutodemo={toggleAutodemo}
-          onToggleMouse={toggleMouse}
+          onSetGlobalConfig={applyGlobal}
           onQuit={handleClose}
           onOpenStudio={useElectron ? openStudio : undefined}
         />

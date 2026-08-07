@@ -44,6 +44,15 @@ contextBridge.exposeInMainWorld('electron', {
     ipcRenderer.on('pet-moving', wrapped);
     return () => ipcRenderer.removeListener('pet-moving', wrapped);
   },
+  // 全局交互配置（右键「停止鼠标互动」/「打字陪伴」）：onGlobalConfig 接收主进程广播，
+  // setGlobalConfig 上报改动（主进程合并→存盘→广播给所有宠物窗）。
+  getGlobalConfig: () => ipcRenderer.invoke('get-global-config'),
+  setGlobalConfig: (partial) => ipcRenderer.invoke('set-global-config', partial),
+  onGlobalConfig: (cb) => {
+    const wrapped = (_event, cfg) => cb(cfg);
+    ipcRenderer.on('global-config', wrapped);
+    return () => ipcRenderer.removeListener('global-config', wrapped);
+  },
   openStudio: () => ipcRenderer.invoke('open-studio'),
   quit: () => ipcRenderer.invoke('quit'),
   showPet: () => ipcRenderer.invoke('show-pet'),

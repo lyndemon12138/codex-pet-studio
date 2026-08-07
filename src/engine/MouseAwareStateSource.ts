@@ -10,10 +10,13 @@
  *   - 红 × 退出时先播一次挣扎再销毁（PetOverlay 调用 triggerFailed）
  *
  * 裁决优先级：
- *   drag > click(跳跃) > wave(招呼) > failed(出错) > running(打字陪伴)
+ *   drag(用户主动拖拽) > [mouseEnabled=false 时直接 idle] >
+ *   click(跳跃) > wave(招呼) > failed(出错) > running(打字陪伴, 受 runningEnabled 子开关门控)
  *     > review(三连点审阅) > waiting(审阅后粘性等待) > look(转头) > idle
  * （review/waiting 置于 look 之上：光标几乎总在宠物中心 24px 外，若 look 在上会立刻压制
  *   review/waiting 使其不可见；这样三连点后宠物稳定播审阅→等待，直到被主动互动打断。）
+ * - mouseEnabled=false（全局「停止鼠标互动」）：除用户主动拖拽外，其余自动反应全停，回 idle。
+ * - runningEnabled=false（打字陪伴子开关）：打字不再触发奔跑，但转头/点击/拖拽照常。
  * - 拖拽中：running-left / running-right（按拖动方向）
  * - 最近被点一下：jumping 积极反馈（短促）
  * - 刚出现：waving 打招呼（一次性）
@@ -100,6 +103,10 @@ export class MouseAwareStateSource implements StateSource {
   private reviewUntil = 0;
   /** waiting（等待）粘性态：review 播完进入，直到被点击/挥手/拖拽/打字等主动触发打断。 */
   private waitingActive = false;
+  /** 全局「鼠标互动」总开关（默认开）。false 时整体静默（仅保留用户主动拖拽），宠物回待机。 */
+  private mouseEnabled = true;
+  /** 打字陪伴子开关（默认开）。需 mouseEnabled=true 才生效；false 时打字不触发奔跑。 */
+  private runningEnabled = true;
 
   /** 引擎每帧调用：返回当前主状态，并顺带更新 lookDir。 */
   getCurrentState(): PetState {
@@ -109,6 +116,13 @@ export class MouseAwareStateSource implements StateSource {
     if (this.dragging) {
       this.lookDir = null;
       return this.dragDir === 'left' ? 'running-left' : 'running-right';
+    }
+
+    // 1.5) 全局「鼠标互动」总开关关闭：跳过所有自动反应，宠物回到待机。
+    //      （drag 分支已在其上处理：用户主动拖拽移动宠物不受此影响。）
+    if (!this.mouseEnabled) {
+      this.lookDir = null;
+      return 'idle';
     }
 
     // 2) 刚被点一下：跳跃积极反馈
@@ -129,9 +143,10 @@ export class MouseAwareStateSource implements StateSource {
       return 'failed';
     }
 
-    // 4.5) running（打字陪伴）：高于 look。移动途中播奔跑；到位后陪伴待机（面朝前方不转头）。
-    //      由主进程键盘监听判定"正在打字"并负责把窗口挪到前台窗口旁，这里只选状态。
-    if (this.typing) {
+    // 4.5) running（打字陪伴）：高于 look，受 runningEnabled 子开关门控。移动途中播奔跑；
+    //      到位后陪伴待机（面朝前方不转头）。由主进程键盘监听判定"正在打字"并负责把窗口
+    //      挪到前台窗口旁，这里只选状态。
+    if (this.typing && this.runningEnabled) {
       this.lookDir = null;
       if (this.moving) return 'running';
       return 'idle'; // 已到达：安静陪你打字
@@ -272,6 +287,29 @@ export class MouseAwareStateSource implements StateSource {
     this.moving = on;
   }
 
+  /** 设置全局「鼠标互动」总开关。关闭时清掉所有进行中的自动反应态（保留用户主动拖拽能力）。 */
+  setMouseEnabled(on: boolean): void {
+    this.mouseEnabled = on;
+    if (!on) {
+      this.typing = false;
+      this.moving = false;
+      this.waitingActive = false;
+      this.reviewUntil = 0;
+      this.lastClickAt = 0;
+      this.lastWaveAt = 0;
+      this.failedUntil = 0;
+    }
+  }
+
+  /** 设置打字陪伴子开关（需 mouseEnabled=true 才生效）。关闭时清掉打字态。 */
+  setRunningEnabled(on: boolean): void {
+    this.runningEnabled = on;
+    if (!on) {
+      this.typing = false;
+      this.moving = false;
+    }
+  }
+
   start(): void {
     // 进入鼠标互动模式即播一次招呼
     this.triggerWave();
@@ -295,6 +333,8 @@ export class MouseAwareStateSource implements StateSource {
     this.moving = false;
     this.reviewUntil = 0;
     this.waitingActive = false;
+    this.mouseEnabled = true;
+    this.runningEnabled = true;
     if (this.glitchTimer !== null) {
       clearInterval(this.glitchTimer);
       this.glitchTimer = null;

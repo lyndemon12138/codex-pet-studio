@@ -10,10 +10,11 @@ interface ContextMenuProps {
   y: number;
   current: PetState;
   autodemo: boolean;
-  mouse: boolean;
+  mouseInteraction: boolean;
+  typingCompanion: boolean;
   onSelect: (s: PetState) => void;
   onToggleAutodemo: () => void;
-  onToggleMouse: () => void;
+  onSetGlobalConfig: (partial: { mouseInteraction?: boolean; typingCompanion?: boolean }) => void;
   onQuit: () => void;
   /** 仅桌面端（Electron 宠物窗）提供：打开独立管理面板窗 */
   onOpenStudio?: () => void;
@@ -24,10 +25,11 @@ export function ContextMenu({
   y,
   current,
   autodemo,
-  mouse,
+  mouseInteraction,
+  typingCompanion,
   onSelect,
   onToggleAutodemo,
-  onToggleMouse,
+  onSetGlobalConfig,
   onQuit,
   onOpenStudio,
 }: ContextMenuProps) {
@@ -48,8 +50,11 @@ export function ContextMenu({
         </button>
       ))}
       <div className="menu-divider" />
-      <button onClick={onToggleMouse}>
-        {mouse ? '■ 停止鼠标互动' : '🖱 鼠标互动'}
+      <button onClick={() => onSetGlobalConfig({ mouseInteraction: !mouseInteraction })}>
+        {mouseInteraction ? '■ 停止鼠标互动' : '🖱 鼠标互动'}
+      </button>
+      <button onClick={() => onSetGlobalConfig({ typingCompanion: !typingCompanion })}>
+        {typingCompanion ? '⌨ 打字陪伴（开）' : '⌨ 打字陪伴（关）'}
       </button>
       <button onClick={onToggleAutodemo}>
         {autodemo ? '■ 停止自动演示' : '▶ 自动演示'}
